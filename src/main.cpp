@@ -609,23 +609,8 @@ static void sampleSensors()
   Serial.println();
 }
 
-// ----------------------------------------------------------------------------
-//  setup()
-// ----------------------------------------------------------------------------
-void setup()
+static bool initSensors()
 {
-  Serial.begin(SERIAL_BAUD);
-  // Time-box USB-CDC wait so the device boots on wall power with no host open.
-  const uint32_t serialStart = millis();
-  while (!Serial && (millis() - serialStart) < 2000) { delay(10); }
-  delay(100);
-  Serial.println(F("\nESP32-C6-LCD-1.47 + AHT20/BMP280 Monitor starting..."));
-
-  setupDisplay();
-
-  Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
-  Wire.setClock(100000);
-
   g_hasAht = aht.begin(&Wire);
   g_hasBmp = bmp.begin(0x77) || bmp.begin(0x76);
 
@@ -641,14 +626,54 @@ void setup()
 
   Serial.print(F("AHT20:  ")); Serial.println(g_hasAht ? F("OK (0x38)") : F("NOT FOUND"));
   Serial.print(F("BMP280: ")); Serial.println(g_hasBmp ? F("OK")        : F("NOT FOUND"));
+  return g_hasAht || g_hasBmp;
+}
 
-  if (!g_hasAht && !g_hasBmp)
+// ----------------------------------------------------------------------------
+//  setup()
+// ----------------------------------------------------------------------------
+void setup()
+{
+  Serial.begin(SERIAL_BAUD);
+  // Time-box USB-CDC wait so the device boots on wall power with no host open.
+  const uint32_t serialStart = millis();
+  while (!Serial && (millis() - serialStart) < 2000) { delay(10); }
+  delay(100);
+  Serial.println(F("\nESP32-C6-LCD-1.47 + AHT20/BMP280 Monitor starting..."));
+
+  setupDisplay();
+
+  pinMode(I2C_SDA_PIN, INPUT_PULLUP);
+  pinMode(I2C_SCL_PIN, INPUT_PULLUP);
+  delay(5);
+  Serial.printf("I2C idle levels -> SDA(GPIO%d)=%d, SCL(GPIO%d)=%d\n",
+                I2C_SDA_PIN, digitalRead(I2C_SDA_PIN),
+                I2C_SCL_PIN, digitalRead(I2C_SCL_PIN));
+
+  Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+  Wire.setClock(100000);
+
+  if (!initSensors())
   {
-    Serial.println(F("ERROR: No sensors found on SDA=18/SCL=19. Check wiring/power (3.3V)."));
+    Serial.println(F("Scanning I2C (SDA=18, SCL=19)..."));
+    int found = 0;
+    for (uint8_t addr = 0x08; addr <= 0x77; addr++)
+    {
+      Wire.beginTransmission(addr);
+      if (Wire.endTransmission() == 0)
+      {
+        Serial.printf("  Found I2C device at 0x%02X\n", addr);
+        found++;
+      }
+    }
+    if (found == 0) Serial.println(F("  No I2C devices responded."));
+
+    Serial.println(F("ERROR: No sensors found on SDA=18/SCL=19. Check 3.3V/GND/SDA/SCL; retrying every 2s..."));
     lv_label_set_text(lblStatus, "NO SENSOR");
     lv_obj_set_style_text_color(lblStatus, lv_color_hex(0xff5c5c), 0);
     updateLed();
-    while (true) { lv_timer_handler(); delay(100); }
+    lastSampleMs = millis();
+    return;
   }
 
   sampleSensors();
@@ -669,7 +694,14 @@ void loop()
   if ((uint32_t)(now - lastSampleMs) >= SAMPLE_INTERVAL_MS)
   {
     lastSampleMs = now;
-    sampleSensors();
+    if (!g_hasAht && !g_hasBmp)
+    {
+      if (initSensors()) sampleSensors();
+    }
+    else
+    {
+      sampleSensors();
+    }
   }
 
   delay(5);
